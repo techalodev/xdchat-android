@@ -117,6 +117,16 @@ import xdchat.core.relativeTime
 import xdchat.core.type
 import xdchat.core.ui.LoadingBox
 import xdchat.core.ui.MessageBox
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Shape
+import xdchat.core.ui.SegmentRow
 import xdchat.core.ui.SectionLabel
 
 @Composable
@@ -133,109 +143,129 @@ fun SettingsScreen(nav: Nav) {
     var deactivating by remember { mutableStateOf(false) }
 
     Scaffold(topBar = { BackTopBar("Settings", nav::back) }) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
-            SectionLabel("Account")
-            Row("Edit profile", Icons.Rounded.Person, onClick = nav::editProfile)
-            Row("Change password", Icons.Rounded.Key, onClick = nav::changePassword)
-            Row("Active sessions", Icons.Rounded.Devices, onClick = nav::sessions)
+        val pv = me?.privacy ?: xdchat.core.PrivacySettings()
+        val scale = app.prefs.state.observed().scale
+        var scaling by remember { mutableStateOf(false) }
+        if (scaling) ScaleDialog(scale, onPick = { v -> app.prefs.update { it.copy(scale = v) } }) { scaling = false }
 
-            SectionLabel("Privacy")
-            ListItem(
-                leadingContent = { Icon(Icons.Rounded.Lock, null) },
-                headlineContent = { Text("Private account") },
-                supportingContent = { Text("Only approved followers see your posts and videos") },
-                trailingContent = {
-                    Switch(
-                        checked = me?.private == true,
-                        onCheckedChange = { v -> scope.act(snack) { app.store.updateMe(app.api.patch<Me>("/me", json("private" to v))) } },
-                    )
-                },
-            )
-            Row("Blocked accounts", Icons.Rounded.Block, onClick = nav::blocks)
-            // everyone / friends (mutual follows) / nobody; avatar, banner, username and name are always visible
-            val pv = me?.privacy ?: xdchat.core.PrivacySettings()
-            PolicyRow("Messages", Icons.AutoMirrored.Rounded.Chat, pv.messages) { policyFor = "dm_policy" to "Who can message me" }
-            PolicyRow("Calls", Icons.Rounded.Call, pv.calls) { policyFor = "call_policy" to "Who can call me" }
-            PolicyRow("Online and last seen", Icons.Rounded.Visibility, pv.seen) { policyFor = "seen_policy" to "Who sees when I'm online" }
-            PolicyRow("Groups and channels", Icons.Rounded.Groups, pv.groups) { policyFor = "group_policy" to "Who can add me" }
-            PolicyRow("Mentions", Icons.Rounded.AlternateEmail, pv.mentions) { policyFor = "mention_policy" to "Who can mention me" }
-            PolicyRow("Gifts", Icons.Rounded.CardGiftcard, pv.gifts) { policyFor = "gifts_policy" to "Who sees my gifts" }
-            ListItem(
-                leadingContent = { Icon(Icons.Rounded.Favorite, null) },
-                headlineContent = { Text("Show my likes to everyone") },
-                trailingContent = {
-                    Switch(
-                        checked = me?.likesPublic == true,
-                        onCheckedChange = { v ->
-                            scope.act(snack) { app.store.updateMe(app.api.patch<Me>("/me", json("likes_public" to v))) }
+        Column(
+            Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CollapsibleSection(
+                title = "Account",
+                subtitle = "Profile, password, active sessions",
+                icon = Icons.Rounded.Person,
+            ) {
+                item { s -> SegmentRow(s, "Edit profile", Icons.Rounded.Person, chevron = true, onClick = nav::editProfile) }
+                item { s -> SegmentRow(s, "Change password", Icons.Rounded.Key, chevron = true, onClick = nav::changePassword) }
+                item { s -> SegmentRow(s, "Active sessions", Icons.Rounded.Devices, chevron = true, onClick = nav::sessions) }
+            }
+
+            CollapsibleSection(
+                title = "Privacy",
+                subtitle = (if (me?.private == true) "Private" else "Public") + " · Messages: ${dmPolicyLabel(pv.messages)}",
+                icon = Icons.Rounded.Lock,
+            ) {
+                item { s ->
+                    SegmentRow(
+                        s, "Private account", Icons.Rounded.Lock,
+                        subtitle = "Only approved followers see your posts and videos",
+                        trailing = {
+                            Switch(
+                                checked = me?.private == true,
+                                onCheckedChange = { v -> scope.act(snack) { app.store.updateMe(app.api.patch<Me>("/me", json("private" to v))) } },
+                            )
                         },
                     )
-                },
-            )
+                }
+                item { s -> SegmentRow(s, "Blocked accounts", Icons.Rounded.Block, chevron = true, onClick = nav::blocks) }
+                item { s -> SegmentRow(s, "Messages", Icons.AutoMirrored.Rounded.Chat, subtitle = dmPolicyLabel(pv.messages), chevron = true) { policyFor = "dm_policy" to "Who can message me" } }
+                item { s -> SegmentRow(s, "Calls", Icons.Rounded.Call, subtitle = dmPolicyLabel(pv.calls), chevron = true) { policyFor = "call_policy" to "Who can call me" } }
+                item { s -> SegmentRow(s, "Online and last seen", Icons.Rounded.Visibility, subtitle = dmPolicyLabel(pv.seen), chevron = true) { policyFor = "seen_policy" to "Who sees when I'm online" } }
+                item { s -> SegmentRow(s, "Groups and channels", Icons.Rounded.Groups, subtitle = dmPolicyLabel(pv.groups), chevron = true) { policyFor = "group_policy" to "Who can add me" } }
+                item { s -> SegmentRow(s, "Mentions", Icons.Rounded.AlternateEmail, subtitle = dmPolicyLabel(pv.mentions), chevron = true) { policyFor = "mention_policy" to "Who can mention me" } }
+                item { s -> SegmentRow(s, "Gifts", Icons.Rounded.CardGiftcard, subtitle = dmPolicyLabel(pv.gifts), chevron = true) { policyFor = "gifts_policy" to "Who sees my gifts" } }
+                item { s ->
+                    SegmentRow(
+                        s, "Show my likes to everyone", Icons.Rounded.Favorite,
+                        trailing = {
+                            Switch(
+                                checked = me?.likesPublic == true,
+                                onCheckedChange = { v ->
+                                    scope.act(snack) { app.store.updateMe(app.api.patch<Me>("/me", json("likes_public" to v))) }
+                                },
+                            )
+                        },
+                    )
+                }
+            }
 
-            SectionLabel("Security")
-            ListItem(
-                leadingContent = { Icon(Icons.Rounded.Password, null) },
-                headlineContent = { Text("Two-step verification") },
-                supportingContent = {
-                    Text(if (me?.twofa == true) "On · your 6-digit PIN. Tap to change it" else "Off")
-                },
-                trailingContent = { Switch(checked = me?.twofa == true, onCheckedChange = { twofaAsk = it }) },
-                // when on, a tap sets a new PIN
-                modifier = Modifier.clickable(enabled = me?.twofa == true) { twofaAsk = true },
-            )
+            CollapsibleSection(
+                title = "Security & safety",
+                subtitle = (if (me?.twofa == true) "2FA on" else "2FA off") + " · ${statusLabel(me?.strikes ?: 0)}",
+                icon = Icons.Rounded.Shield,
+            ) {
+                item { s ->
+                    SegmentRow(
+                        s, "Two-step verification", Icons.Rounded.Password,
+                        subtitle = if (me?.twofa == true) "On · your 6-digit PIN. Tap to change it" else "Off",
+                        trailing = { Switch(checked = me?.twofa == true, onCheckedChange = { twofaAsk = it }) },
+                        onClick = if (me?.twofa == true) ({ twofaAsk = true }) else null,
+                    )
+                }
+                item { s -> SegmentRow(s, "Account status", Icons.Rounded.Shield, subtitle = statusLabel(me?.strikes ?: 0), chevron = true, onClick = nav::accountStatus) }
+                item { s -> SegmentRow(s, "Support tickets", Icons.Rounded.SupportAgent, chevron = true, onClick = nav::tickets) }
+            }
 
-            SectionLabel("Safety")
-            ListItem(
-                leadingContent = { Icon(Icons.Rounded.Shield, null) },
-                headlineContent = { Text("Account status") },
-                supportingContent = { Text(statusLabel(me?.strikes ?: 0)) },
-                modifier = Modifier.clickable(onClick = nav::accountStatus),
-            )
+            CollapsibleSection(
+                title = "App",
+                subtitle = "Version ${BuildConfig.VERSION_NAME} · Scale ${(scale * 100).roundToInt()}%",
+                icon = Icons.Rounded.SystemUpdate,
+            ) {
+                item { s -> SegmentRow(s, "App scale", Icons.Rounded.ZoomIn, subtitle = "${(scale * 100).roundToInt()}%", chevron = true) { scaling = true } }
+                item { s ->
+                    SegmentRow(
+                        s, "Check for updates", Icons.Rounded.SystemUpdate,
+                        subtitle = "Version ${BuildConfig.VERSION_NAME}",
+                        enabled = !checking,
+                        trailing = if (checking) ({ LoadingIndicator(Modifier.size(24.dp)) }) else null,
+                        onClick = {
+                            checking = true
+                            scope.launch {
+                                val r = app.updater.check()
+                                checking = false
+                                if (r != null) UpdateState.available.value = r else snack.showSnackbar("You're up to date")
+                            }
+                        },
+                    )
+                }
+                item { s -> SegmentRow(s, "Experimental", Icons.Rounded.Science, chevron = true, onClick = nav::experimental) }
+            }
 
-            SectionLabel("Support")
-            Row("Support tickets", Icons.Rounded.SupportAgent, onClick = nav::tickets)
-
-            SectionLabel("App")
-            val scale = app.prefs.state.observed().scale
-            var scaling by remember { mutableStateOf(false) }
-            ListItem(
-                leadingContent = { Icon(Icons.Rounded.ZoomIn, null) },
-                headlineContent = { Text("App scale") },
-                supportingContent = { Text("${(scale * 100).roundToInt()}%") },
-                modifier = Modifier.clickable { scaling = true },
-            )
-            if (scaling) ScaleDialog(scale, onPick = { v -> app.prefs.update { it.copy(scale = v) } }) { scaling = false }
-            ListItem(
-                leadingContent = { Icon(Icons.Rounded.SystemUpdate, null) },
-                headlineContent = { Text("Check for updates") },
-                supportingContent = { Text("Version ${BuildConfig.VERSION_NAME}") },
-                trailingContent = { if (checking) LoadingIndicator(Modifier.size(24.dp)) },
-                modifier = Modifier.clickable(enabled = !checking) {
-                    checking = true
-                    scope.launch {
-                        val r = app.updater.check()
-                        checking = false
-                        if (r != null) UpdateState.available.value = r else snack.showSnackbar("You're up to date")
-                    }
-                },
-            )
-            Row("Experimental", Icons.Rounded.Science, onClick = nav::experimental)
-            Spacer(Modifier.height(8.dp))
-            Row("Log out", Icons.AutoMirrored.Rounded.Logout, onClick = { confirmLogout = true })
-            ListItem(
-                leadingContent = { Icon(Icons.Rounded.PauseCircle, null) },
-                headlineContent = { Text("Deactivate account") },
-                supportingContent = { Text("Hide your profile and content. Sign in any time to restore it.") },
-                modifier = Modifier.clickable { deactivating = true },
-            )
-            ListItem(
-                leadingContent = { Icon(Icons.Rounded.DeleteForever, null, tint = MaterialTheme.colorScheme.error) },
-                headlineContent = { Text("Delete account", color = MaterialTheme.colorScheme.error) },
-                supportingContent = { Text("Deletes everything immediately. This can't be undone.") },
-                modifier = Modifier.clickable { deleting = true },
-            )
-            Spacer(Modifier.height(32.dp))
+            CollapsibleSection(
+                title = "Account actions",
+                subtitle = "Log out, deactivate or delete",
+                icon = Icons.AutoMirrored.Rounded.Logout,
+            ) {
+                item { s -> SegmentRow(s, "Log out", Icons.AutoMirrored.Rounded.Logout, onClick = { confirmLogout = true }) }
+                item { s ->
+                    SegmentRow(
+                        s, "Deactivate account", Icons.Rounded.PauseCircle,
+                        subtitle = "Hide your profile and content. Sign in any time to restore it.",
+                        onClick = { deactivating = true },
+                    )
+                }
+                item { s ->
+                    SegmentRow(
+                        s, "Delete account", Icons.Rounded.DeleteForever,
+                        subtitle = "Deletes everything immediately. This can't be undone.",
+                        danger = true,
+                        onClick = { deleting = true },
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
     policyFor?.let { (field, title) ->
@@ -635,14 +665,57 @@ fun dmPolicyLabel(p: String) = when (p) {
 }
 
 /** A privacy setting row: title + current choice. */
+private class CollapsibleScope {
+    val rows = mutableListOf<@Composable (Shape) -> Unit>()
+    fun item(row: @Composable (shape: Shape) -> Unit) { rows += row }
+}
+
+/** MD3 Expressive collapsible segmented section: 20 dp card when collapsed, segmented group when expanded. */
 @Composable
-private fun PolicyRow(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String, onClick: () -> Unit) {
-    ListItem(
-        leadingContent = { Icon(icon, null) },
-        headlineContent = { Text(title) },
-        supportingContent = { Text(dmPolicyLabel(value)) },
-        modifier = Modifier.clickable(onClick = onClick),
-    )
+private fun CollapsibleSection(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    initiallyExpanded: Boolean = false,
+    content: CollapsibleScope.() -> Unit,
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val motion = MaterialTheme.motionScheme
+    val arrow by animateFloatAsState(if (expanded) 180f else 0f, motion.fastSpatialSpec(), label = "arrow")
+    val headerShape = if (expanded) {
+        androidx.compose.foundation.shape.RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+    } else {
+        androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+    }
+    val scope = CollapsibleScope().apply(content)
+    Column(Modifier.fillMaxWidth()) {
+        Surface(
+            onClick = { expanded = !expanded },
+            shape = headerShape,
+            color = if (expanded) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            ListItem(
+                leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+                headlineContent = { Text(title, style = MaterialTheme.typography.titleMedium) },
+                supportingContent = { Text(subtitle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                trailingContent = { Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.rotate(arrow)) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.fastEffectsSpec()),
+            exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+        ) {
+            Column(Modifier.padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                scope.rows.forEachIndexed { i, row ->
+                    val bottom = if (i == scope.rows.lastIndex) 20.dp else 4.dp
+                    row(androidx.compose.foundation.shape.RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = bottom, bottomEnd = bottom))
+                }
+            }
+        }
+    }
 }
 
 fun statusLabel(strikes: Int) = when {
