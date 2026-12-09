@@ -8,7 +8,8 @@ plugins {
 
 val versions = Properties().apply { rootProject.file("version.properties").inputStream().use { load(it) } }
 val keystore = Properties().apply {
-    val f = File(System.getProperty("user.home"), ".xdchat/keystore.properties")
+    val f = rootProject.file("../local/keys/keystore.properties")
+        .takeIf { it.exists() } ?: File(System.getProperty("user.home"), ".xdchat/keystore.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
