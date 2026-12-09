@@ -813,7 +813,10 @@ fun statusLabel(strikes: Int) = when {
 @Composable
 fun AccountStatusScreen(nav: Nav) {
     val app = LocalContext.current.xd
+    val snack = LocalSnack.current
+    val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<AccountStatus?>(null) }
+    var appealing by remember { mutableStateOf<Pair<Long, String>?>(null) }
     LaunchedEffect(Unit) {
         runCatching { app.api.get<AccountStatus>("/me/status") }.onSuccess { status = it }
         app.realtime.events.collect { if (it.type == "account.update") runCatching { status = app.api.get("/me/status") } }
@@ -895,10 +898,52 @@ fun AccountStatusScreen(nav: Nav) {
                         leadingContent = {
                             Icon(Icons.Rounded.Warning, null, tint = if (st.active) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                         },
+                        trailingContent = if (st.active) {
+                            { TextButton(onClick = { appealing = st.id to st.summary }) { Text("Appeal") } }
+                        } else null,
                     )
                 }
             }
         }
+    }
+    appealing?.let { (strikeId, strikeSummary) ->
+        var text by remember(strikeId) { mutableStateOf("") }
+        var busy by remember(strikeId) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) appealing = null },
+            title = { Text("Appeal strike") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strikeSummary.ifBlank { "Strike" }, style = MaterialTheme.typography.bodyMedium)
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it.take(4000) },
+                        label = { Text("Why should this strike be removed?") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = text.isNotBlank() && !busy,
+                    onClick = {
+                        busy = true
+                        scope.act(snack) {
+                            try {
+                                val created = app.api.post<Ticket>("/tickets", json("kind" to "content", "strike_id" to strikeId, "text" to text.trim()))
+                                appealing = null
+                                nav.ticket(created.id)
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { if (busy) LoadingIndicator(Modifier.size(20.dp)) else Text("Send") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { appealing = null }) { Text("Cancel") } },
+        )
     }
 }
 
