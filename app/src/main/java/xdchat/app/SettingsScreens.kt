@@ -123,6 +123,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Shape
@@ -215,6 +216,7 @@ fun SettingsScreen(nav: Nav) {
                     )
                 }
                 item { s -> SegmentRow(s, "Account status", Icons.Rounded.Shield, subtitle = statusLabel(me?.strikes ?: 0), chevron = true, onClick = nav::accountStatus) }
+                item { s -> SegmentRow(s, "My reports", Icons.Rounded.Flag, subtitle = "Results of reports you sent", chevron = true, onClick = nav::myReports) }
                 item { s -> SegmentRow(s, "Support tickets", Icons.Rounded.SupportAgent, chevron = true, onClick = nav::tickets) }
             }
 
@@ -712,6 +714,89 @@ private fun CollapsibleSection(
                 scope.rows.forEachIndexed { i, row ->
                     val bottom = if (i == scope.rows.lastIndex) 20.dp else 4.dp
                     row(androidx.compose.foundation.shape.RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = bottom, bottomEnd = bottom))
+                }
+            }
+        }
+    }
+}
+
+@kotlinx.serialization.Serializable
+data class MyReportItem(
+    val id: Long = 0,
+    val targetType: String = "",
+    val targetId: Long = 0,
+    val reason: String = "",
+    val status: String = "open",
+    val createdAt: String? = null,
+)
+
+@Composable
+fun MyReportsScreen(nav: Nav) {
+    val app = LocalContext.current.xd
+    val scope = rememberCoroutineScope()
+    var list by remember { mutableStateOf<List<MyReportItem>?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    suspend fun load() {
+        runCatching { list = app.api.get("/me/reports") }
+    }
+    LaunchedEffect(Unit) { load() }
+    xdchat.core.ui.AutoRefresh(20_000) { load() }
+
+    Scaffold(topBar = { BackTopBar("My reports", nav::back) }) { pad ->
+        xdchat.core.ui.RefreshBox(
+            refreshing = refreshing,
+            onRefresh = { scope.launch { refreshing = true; load(); refreshing = false } },
+            modifier = Modifier.padding(pad).fillMaxSize(),
+        ) {
+            val items = list
+            when {
+                items == null -> xdchat.core.ui.LoadingBox(Modifier.fillMaxSize())
+                items.isEmpty() -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), Alignment.Center) {
+                    Text("You haven't sent any reports", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                else -> {
+                    val resolved = items.count { it.status == "resolved" }
+                    val pending = items.count { it.status == "open" }
+                    val dismissed = items.count { it.status == "dismissed" }
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                        Card(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                listOf(
+                                    "Total" to "${items.size}",
+                                    "Action taken" to "$resolved",
+                                    "Pending" to "$pending",
+                                    "Reviewed" to "$dismissed",
+                                ).forEach { (l, v) ->
+                                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(v, style = MaterialTheme.typography.titleMedium)
+                                        Text(l, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                        xdchat.core.ui.SegmentedGroup(title = "History") {
+                            items.forEach { r ->
+                                val statusText = when (r.status) {
+                                    "resolved" -> "Action taken"
+                                    "dismissed" -> "Reviewed · no violation"
+                                    else -> "Pending review"
+                                }
+                                val target = r.targetType.replace('_', ' ').replaceFirstChar { it.uppercase() } + " #${r.targetId}"
+                                item { s ->
+                                    SegmentRow(
+                                        s,
+                                        title = target,
+                                        icon = Icons.Rounded.Flag,
+                                        overline = statusText + (r.createdAt?.let { " · ${xdchat.core.relativeTime(it)}" } ?: ""),
+                                        subtitle = r.reason.ifBlank { null },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

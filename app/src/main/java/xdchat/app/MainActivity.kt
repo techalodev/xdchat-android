@@ -161,6 +161,7 @@ private fun AppScale(content: @Composable () -> Unit) {
 @Serializable object PhotoClipR
 @Serializable object FollowRequestsR
 @Serializable object StatusR
+@Serializable object MyReportsR
 @Serializable object ExperimentalR
 @Serializable object CreateTab
 @Serializable object MusicR
@@ -227,6 +228,7 @@ interface Nav {
     fun backToHome() {}
     fun followRequests() {}
     fun accountStatus() {}
+    fun myReports() {}
     fun experimental() {}
     fun search() {}
     fun cameraPhoto() {}
@@ -289,6 +291,7 @@ private class NavImpl(private val nc: NavHostController, private val meId: () ->
     override fun backToHome() { nc.popBackStack<HomeR>(inclusive = false) }
     override fun followRequests() = nc.navigate(FollowRequestsR)
     override fun accountStatus() = nc.navigate(StatusR)
+    override fun myReports() = nc.navigate(MyReportsR)
     override fun experimental() = nc.navigate(ExperimentalR)
     override fun search() = nc.navigate(SearchR)
     override fun music() = nc.navigate(MusicR) { launchSingleTop = true }
@@ -711,6 +714,7 @@ private fun MainNav(pendingNav: MutableStateFlow<String?>) {
             composable<PhotoClipR> { PhotoClipScreen(nav) }
             composable<FollowRequestsR> { FollowRequestsScreen(nav) }
             composable<StatusR> { AccountStatusScreen(nav) }
+            composable<MyReportsR> { MyReportsScreen(nav) }
             composable<ExperimentalR> { ExperimentalScreen(nav) }
             composable<MusicR> { MusicScreen(nav) }
             composable<LiveR> { LiveScreen(it.toRoute<LiveR>().uid, nav) }
