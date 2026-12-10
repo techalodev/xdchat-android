@@ -70,6 +70,11 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
@@ -415,7 +420,14 @@ private fun Root(pendingNav: MutableStateFlow<String?>) {
             }
             val toast by app.toast.collectAsState()
             LaunchedEffect(toast) { toast?.let { snack.showSnackbar(it); app.toast.value = null } }
-            SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))
+            val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            SnackbarHost(
+                snack,
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(bottom = if (imeOpen) 68.dp else 88.dp),
+            )
             if (active && !adding) UpdateDialog()
             if (keyPrompt && !adding && code == null) KeyUnlockDialog(onDone = { keyPrompt = false })
             // Old usernames that break the rules: ask on every launch until changed.
