@@ -69,6 +69,8 @@ import androidx.compose.material3.MediumFloatingActionButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
@@ -444,6 +446,8 @@ private fun KeyUnlockDialog(onDone: () -> Unit) {
     val app = LocalContext.current.xd
     val scope = rememberCoroutineScope()
     var password by remember { mutableStateOf("") }
+    var fallback by remember { mutableStateOf("") }
+    var needFallback by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     AlertDialog(
@@ -451,10 +455,22 @@ private fun KeyUnlockDialog(onDone: () -> Unit) {
         icon = { Icon(Icons.Rounded.Key, null) },
         title = { Text("Unlock messages") },
         text = {
-            Column {
-                Text("Enter your password to restore the encryption key on this device.")
-                Spacer(Modifier.height(12.dp))
-                PasswordField(password, { password = it }, "Password")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Enter your current password to restore the encryption key on this device.")
+                PasswordField(password, { password = it }, "Current password")
+                if (needFallback) {
+                    OutlinedTextField(
+                        value = fallback,
+                        onValueChange = { fallback = it },
+                        label = { Text("Old password or recovery code") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    TextButton(onClick = { needFallback = true }) {
+                        Text("Changed password? Use recovery code or old password")
+                    }
+                }
                 if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         },
@@ -465,10 +481,12 @@ private fun KeyUnlockDialog(onDone: () -> Unit) {
                     error = null
                     scope.launch {
                         try {
-                            app.account.unlockKeys(password)
+                            app.account.unlockKeys(password, fallback.takeIf { needFallback })
                             onDone()
                         } catch (e: Exception) {
-                            error = e.userMessage()
+                            val msg = e.userMessage()
+                            error = msg
+                            if ("older password" in msg) needFallback = true
                         } finally {
                             busy = false
                         }

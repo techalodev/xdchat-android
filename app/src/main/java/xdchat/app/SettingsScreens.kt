@@ -766,9 +766,9 @@ fun MyReportsScreen(nav: Nav) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                 listOf(
                                     "Total" to "${items.size}",
-                                    "Action taken" to "$resolved",
-                                    "Pending" to "$pending",
-                                    "Reviewed" to "$dismissed",
+                                    "Removed" to "$resolved",
+                                    "Under review" to "$pending",
+                                    "No violation" to "$dismissed",
                                 ).forEach { (l, v) ->
                                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(v, style = MaterialTheme.typography.titleMedium)
@@ -780,9 +780,9 @@ fun MyReportsScreen(nav: Nav) {
                         xdchat.core.ui.SegmentedGroup(title = "History") {
                             items.forEach { r ->
                                 val statusText = when (r.status) {
-                                    "resolved" -> "Action taken"
-                                    "dismissed" -> "Reviewed · no violation"
-                                    else -> "Pending review"
+                                    "resolved" -> "Content removed"
+                                    "dismissed" -> "No violations found"
+                                    else -> "Under review"
                                 }
                                 val target = r.targetType.replace('_', ' ').replaceFirstChar { it.uppercase() } + " #${r.targetId}"
                                 item { s ->

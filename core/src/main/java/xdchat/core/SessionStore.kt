@@ -83,13 +83,15 @@ class SessionStore(private val context: Context) {
     }
 
     /** Adds (or refreshes) an account and makes it active. */
-    suspend fun signIn(token: String, me: Me) {
+    suspend fun signIn(token: String, me: Me, priv: ByteArray? = null) {
+        val wrapped = priv?.let { Crypto.b64(encrypt(it)) }
+        if (priv != null) keys[me.id] = priv
         val list = _accounts.value.toMutableList()
         val i = list.indexOfFirst { it.id == me.id }
-        if (i >= 0) list[i] = list[i].copy(token = token, me = me)
+        if (i >= 0) list[i] = list[i].copy(token = token, me = me, priv = wrapped ?: list[i].priv)
         else {
             if (list.size >= MAX) throw ApiException(0, "Up to $MAX accounts on one device")
-            list.add(StoredAccount(me.id, token, me))
+            list.add(StoredAccount(me.id, token, me, wrapped))
         }
         _accounts.value = list
         activeId = me.id

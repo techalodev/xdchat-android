@@ -183,7 +183,7 @@ class XdApp : Application(), SingletonImageLoader.Factory {
 val Context.xd: XdApp get() = applicationContext as XdApp
 
 @kotlinx.serialization.Serializable
-data class KeysOut(val publicKey: String? = null, val encKeyPw: String? = null)
+data class KeysOut(val publicKey: String? = null, val encKeyPw: String? = null, val encKeyRec: String? = null)
 
 /** Country of the mobile network (falls back to the SIM country). */
 fun deviceRegion(context: Context): String? = runCatching {
@@ -215,10 +215,11 @@ class Account(private val app: XdApp) {
                 "device" to deviceName(),
             ),
         )
-        app.pendingRecoveryCode.value = code
-        store.signIn(r.token, r.me)
-        store.setPrivateKey(priv)
-        app.addingAccount.value = false
+        withContext(kotlinx.coroutines.NonCancellable) {
+            app.pendingRecoveryCode.value = code
+            store.signIn(r.token, r.me, priv)
+            app.addingAccount.value = false
+        }
     }
 
     /** Password was right but two-step verification is on: the PIN is needed. */
@@ -246,13 +247,12 @@ class Account(private val app: XdApp) {
         finishLogin(r, password)
     }
 
-    private suspend fun finishLogin(r: AuthResult, password: String) {
+    private suspend fun finishLogin(r: AuthResult, password: String) = withContext(kotlinx.coroutines.NonCancellable) {
         val priv = r.encKeyPw?.let { blob ->
             runCatching { withContext(Dispatchers.Default) { Crypto.unwrapKey(blob, password) } }.getOrNull()
         }
         app.signOutReason.value = null
-        store.signIn(r.token, r.me)
-        if (priv != null) store.setPrivateKey(priv)
+        store.signIn(r.token, r.me, priv)
         if (r.reactivated) app.toast.value = "Welcome back! Your account is active again."
         if (r.encKeyPw == null && !r.me.ban.banned) setupKeys(password)
         app.addingAccount.value = false
@@ -274,7 +274,7 @@ class Account(private val app: XdApp) {
         if (me.hasRecovery) app.pendingRecoveryCode.value = code
     }
 
-    suspend fun recover(username: String, code: String, newPassword: String) {
+    suspend fun recover(username: String, code: String, newPassword: String) = withContext(kotlinx.coroutines.NonCancellable) {
         val r: AuthResult = api.post(
             "/auth/recover",
             json(
@@ -284,19 +284,22 @@ class Account(private val app: XdApp) {
                 "device" to deviceName(),
             ),
         )
-        store.signIn(r.token, r.me)
-        app.addingAccount.value = false
         val rec = r.encKeyRec
-        if (rec != null) {
-            val priv = withContext(Dispatchers.Default) { Crypto.unwrapKey(rec, Crypto.normalizeCode(code)) }
-            store.setPrivateKey(priv)
-            val wrapped = withContext(Dispatchers.Default) { Crypto.wrapKey(priv, newPassword) }
-            store.updateMe(api.put("/me/keys", json("enc_key_pw" to wrapped)))
+        val priv = rec?.let {
+            runCatching { withContext(Dispatchers.Default) { Crypto.unwrapKey(it, Crypto.normalizeCode(code)) } }.getOrNull()
+        }
+        val wrapped = priv?.let {
+            withContext(Dispatchers.Default) { Crypto.wrapKey(it, newPassword) }
+        }
+        store.signIn(r.token, r.me, priv)
+        app.addingAccount.value = false
+        if (wrapped != null) {
+            runCatching { store.updateMe(api.put("/me/keys", json("enc_key_pw" to wrapped))) }
         }
         app.signOutReason.value = null
     }
 
-    suspend fun changePassword(old: String, new: String) {
+    suspend fun changePassword(old: String, new: String) = withContext(kotlinx.coroutines.NonCancellable) {
         val priv = store.privateKey ?: throw ApiException(0, "Encryption key is missing on this device")
         val wrapped = withContext(Dispatchers.Default) { Crypto.wrapKey(priv, new) }
         api.post<Ok>("/me/password", json("old_password" to old, "new_password" to new, "enc_key_pw" to wrapped))
@@ -373,18 +376,40 @@ class Account(private val app: XdApp) {
     /** True when this device holds the private key that matches the account's public key. */
     fun keysOk(): Boolean = Crypto.matches(store.privateKey, store.me.value?.publicKey)
 
-    /** Restores (or creates) the E2E key using the account password. */
-    suspend fun unlockKeys(password: String) {
+    /** Restores (or creates) the E2E key using the current password, or an old password / recovery code if enc_key_pw is out of sync. */
+    suspend fun unlockKeys(password: String, fallbackSecret: String? = null) = withContext(kotlinx.coroutines.NonCancellable) {
         api.post<Ok>("/me/verify-password", json("password" to password))
         val k: KeysOut = api.get("/me/keys")
         val blob = k.encKeyPw
-        if (k.publicKey == null || blob == null) {
+        if (k.publicKey == null || (blob == null && k.encKeyRec == null)) {
             setupKeys(password)
-            return
+            return@withContext
         }
-        val priv = runCatching { withContext(Dispatchers.Default) { Crypto.unwrapKey(blob, password) } }.getOrNull()
-            ?: throw ApiException(0, "Couldn't unlock the key with this password")
+        var repaired = false
+        var priv = blob?.let {
+            runCatching { withContext(Dispatchers.Default) { Crypto.unwrapKey(it, password) } }.getOrNull()
+        }
+        val fb = fallbackSecret?.trim().orEmpty()
+        if (priv == null && fb.isNotEmpty()) {
+            priv = k.encKeyRec?.let {
+                runCatching { withContext(Dispatchers.Default) { Crypto.unwrapKey(it, Crypto.normalizeCode(fb)) } }.getOrNull()
+            } ?: blob?.let {
+                runCatching { withContext(Dispatchers.Default) { Crypto.unwrapKey(it, fb) } }.getOrNull()
+            }
+            if (priv != null) repaired = true
+        }
+        if (priv == null) {
+            throw ApiException(
+                0,
+                if (fb.isEmpty()) "Key is encrypted with an older password. Enter your old password or recovery code below."
+                else "Couldn't unlock the key with this password or recovery code",
+            )
+        }
         if (!Crypto.matches(priv, k.publicKey)) throw ApiException(0, "Stored key doesn't match this account")
         store.setPrivateKey(priv)
+        if (repaired) {
+            val wrapped = withContext(Dispatchers.Default) { Crypto.wrapKey(priv, password) }
+            runCatching { store.updateMe(api.put("/me/keys", json("enc_key_pw" to wrapped))) }
+        }
     }
 }
