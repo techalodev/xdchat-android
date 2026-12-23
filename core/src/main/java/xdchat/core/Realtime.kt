@@ -1,10 +1,11 @@
 package xdchat.core
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -41,6 +42,8 @@ class Realtime(private val http: OkHttpClient, private val tokenProvider: () -> 
     private var ws: WebSocket? = null
     private var loop: Job? = null
     @Volatile private var wanted = false
+    @Volatile private var wake: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    @Volatile private var resetBackoff = false
 
     fun start() {
         if (wanted) return
@@ -51,7 +54,10 @@ class Realtime(private val http: OkHttpClient, private val tokenProvider: () -> 
                 val token = tokenProvider() ?: break
                 val closed = kotlinx.coroutines.CompletableDeferred<Int>()
                 ws = http.newWebSocket(
-                    Request.Builder().url("${Config.WS}?token=$token&fg=${if (presence && active) 1 else 0}").build(),
+                    Request.Builder()
+                        .url("${Config.WS}?fg=${if (presence && active) 1 else 0}")
+                        .header("Authorization", "Bearer $token")
+                        .build(),
                     object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             _connected.value = true
@@ -78,15 +84,38 @@ class Realtime(private val http: OkHttpClient, private val tokenProvider: () -> 
                     // Session revoked / banned: the server already pushed the reason event.
                     break
                 }
-                delay(backoff)
-                backoff = (backoff * 2).coerceAtMost(30_000L)
+                val w = kotlinx.coroutines.CompletableDeferred<Unit>()
+                wake = w
+                if (resetBackoff) {
+                    resetBackoff = false
+                    backoff = 1000L
+                    w.complete(Unit)
+                } else {
+                    kotlinx.coroutines.withTimeoutOrNull(backoff) { w.await() }
+                }
+                wake = null
+                backoff = if (resetBackoff) {
+                    resetBackoff = false
+                    1000L
+                } else {
+                    (backoff * 2).coerceAtMost(30_000L)
+                }
             }
             wanted = false
         }
     }
 
+    /** Wakes up a backoff sleep immediately (e.g. when the OS reports the network is back). */
+    fun reconnectNow() {
+        if (!wanted || _connected.value) return
+        resetBackoff = true
+        wake?.complete(Unit)
+    }
+
     fun stop() {
         wanted = false
+        wake?.complete(Unit)
+        wake = null
         ws?.close(1000, null)
         ws = null
         loop?.cancel()

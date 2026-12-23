@@ -48,16 +48,24 @@ class Api(private val tokenProvider: () -> String?, private val regionProvider: 
 
     suspend fun <T> call(method: String, path: String, body: RequestBody?, ser: KSerializer<T>): T =
         withContext(Dispatchers.IO) {
-            val b = Request.Builder().url(Config.API + path)
+            val req = Request.Builder().url(Config.API + path)
             val sent = tokenProvider()
-            sent?.let { b.header("Authorization", "Bearer $it") }
-            regionProvider()?.let { b.header("X-Region", it) }
-            b.header("X-App", app)
-            b.method(method, body ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody())
-            val resp = try {
-                http.newCall(b.build()).await()
-            } catch (e: IOException) {
-                throw ApiException(0, "No connection")
+            sent?.let { req.header("Authorization", "Bearer $it") }
+            regionProvider()?.let { req.header("X-Region", it) }
+            req.header("X-App", app)
+            req.method(method, body ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody())
+            val built = req.build()
+            val maxAttempts = if (method == "GET") 2 else 1
+            var attempt = 0
+            var resp: Response? = null
+            while (resp == null) {
+                attempt++
+                try {
+                    resp = http.newCall(built).await()
+                } catch (e: IOException) {
+                    if (attempt >= maxAttempts) throw ApiException(0, "No connection")
+                    kotlinx.coroutines.delay(350L)
+                }
             }
             resp.use {
                 val text = it.body.string()

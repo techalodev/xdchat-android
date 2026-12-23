@@ -36,6 +36,7 @@ class XdApp : Application(), SingletonImageLoader.Factory {
     lateinit var updater: Updater
     lateinit var account: Account
     lateinit var prefs: Prefs
+    lateinit var cache: LocalCache
     lateinit var music: Music
     /** Voice/video calls (WebRTC). */
     lateinit var calls: CallManager
@@ -63,32 +64,36 @@ class XdApp : Application(), SingletonImageLoader.Factory {
     @Volatile var openChatId: Long? = null
     @Volatile var openRoomId: Long? = null
 
+    private class BgConn(val rt: Realtime, val job: kotlinx.coroutines.Job)
+
     /** Events from every signed-in account on this device, tagged with the account id. */
     val allEvents = kotlinx.coroutines.flow.MutableSharedFlow<Pair<Long, kotlinx.serialization.json.JsonObject>>(extraBufferCapacity = 256)
-    private val background = HashMap<Long, Realtime>()
+    private val background = HashMap<Long, BgConn>()
 
     /** Keeps one socket per non-active account so their notifications arrive too. */
     fun syncBackgroundAccounts() {
         val active = store.me.value?.id
         val ids = store.accounts.value.map { it.id }.filter { it != active }.toSet()
-        background.keys.filter { it !in ids }.forEach { background.remove(it)?.stop() }
+        background.keys.filter { it !in ids }.forEach {
+            background.remove(it)?.let { bg -> bg.job.cancel(); bg.rt.stop() }
+        }
         for (id in ids) {
             if (background.containsKey(id)) continue
             // other signed-in accounts only listen for notifications: never shown as online
             val rt = Realtime(api.http, { store.accounts.value.firstOrNull { it.id == id }?.token }, presence = false)
-            background[id] = rt
-            scope.launch {
+            val job = scope.launch {
                 rt.events.collect {
                     allEvents.tryEmit(id to it)
                     if (it["type"]?.toString()?.trim('"') in setOf("account.banned", "session.revoked", "account.deleted")) account.dropBackground(id)
                 }
             }
+            background[id] = BgConn(rt, job)
             rt.start()
         }
     }
 
     fun stopBackgroundAccounts() {
-        background.values.forEach { it.stop() }
+        background.values.forEach { it.job.cancel(); it.rt.stop() }
         background.clear()
     }
 
@@ -111,10 +116,12 @@ class XdApp : Application(), SingletonImageLoader.Factory {
         updater = Updater(this, api, "client", BuildConfig.VERSION_CODE)
         account = Account(this)
         prefs = Prefs(this)
+        cache = LocalCache(this)
         music = Music(this)
         calls = CallManager(this)
         ViewTracker.app = this
         createChannels()
+        registerNetworkWakeup()
         refreshFlags()
         scope.launch {
             realtime.events.collect {
@@ -134,6 +141,18 @@ class XdApp : Application(), SingletonImageLoader.Factory {
                     AuthEvent.Banned -> account.refreshMe()
                 }
             }
+        }
+    }
+
+    private fun registerNetworkWakeup() {
+        runCatching {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    realtime.reconnectNow()
+                    scope.launch { background.values.forEach { it.rt.reconnectNow() } }
+                }
+            })
         }
     }
 
@@ -340,6 +359,7 @@ class Account(private val app: XdApp) {
             val wasActive = store.me.value?.id == id
             if (wasActive) app.realtime.stop()
             if (store.remove(id)) {
+                app.cache.clearAccount(id)
                 // still signed in with another account: say what happened there instead of the sign-in screen
                 if (reason != null) app.toast.value = "@$handle: $reason"
                 if (wasActive) {
@@ -348,6 +368,7 @@ class Account(private val app: XdApp) {
                     reportDevice()
                 } else app.syncBackgroundAccounts()
             } else {
+                app.cache.clearAccount(id)
                 app.signOutReason.value = reason
                 app.stopRealtime()
             }
@@ -359,6 +380,7 @@ class Account(private val app: XdApp) {
         app.scope.launch {
             if (store.me.value?.id == id || !store.has(id)) return@launch
             store.remove(id)
+            app.cache.clearAccount(id)
             app.syncBackgroundAccounts()
         }
     }

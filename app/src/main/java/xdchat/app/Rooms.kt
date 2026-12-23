@@ -206,10 +206,12 @@ class RoomVm(private val app: XdApp, val cid: Long) : ViewModel() {
     var error by mutableStateOf<String?>(null)
     var gone by mutableStateOf(false)
     val messages = mutableStateListOf<ChatMsg>()
+    val pending = mutableStateListOf<PendingMsg>()
     var end by mutableStateOf(false)
     var replyTo by mutableStateOf<ChatMsg?>(null)
     var refreshing by mutableStateOf(false)
     private var loadingMore = false
+    private var nextLocalId = 1L
     private val pendingViews = mutableSetOf<Long>()
     private val sentViews = mutableSetOf<Long>()
     private var viewJob: Job? = null
@@ -218,8 +220,26 @@ class RoomVm(private val app: XdApp, val cid: Long) : ViewModel() {
     var queueVersion by androidx.compose.runtime.mutableIntStateOf(0)
 
     init {
+        hydrateFromCache()
         load()
         viewModelScope.launch { app.realtime.events.collect { handle(it) } }
+    }
+
+    private fun hydrateFromCache() {
+        val uid = app.store.me.value?.id ?: return
+        viewModelScope.launch {
+            if (info == null) {
+                app.cache.loadRooms(uid)?.firstOrNull { it.id == cid }?.let { info = it; scheduledCount = it.scheduled }
+            }
+            val cached = app.cache.loadRoomMessages(uid, cid)
+            if (messages.isEmpty() && cached != null) messages.addAll(cached)
+        }
+    }
+
+    private fun saveCache() {
+        val uid = app.store.me.value?.id ?: return
+        val snap = messages.take(50)
+        viewModelScope.launch { app.cache.saveRoomMessages(uid, cid, snap) }
     }
 
     fun load(pull: Boolean = false) {
@@ -231,6 +251,7 @@ class RoomVm(private val app: XdApp, val cid: Long) : ViewModel() {
                 messages.clear(); messages.addAll(page)
                 end = page.size < 50
                 error = null
+                saveCache()
                 markRead()
             } catch (e: ApiException) {
                 if (e.code == 404 || e.code == 403) { if (info == null) error = e.message } else if (info == null) error = e.message
@@ -269,6 +290,7 @@ class RoomVm(private val app: XdApp, val cid: Long) : ViewModel() {
             val pos = messages.indexOfFirst { it.id < m.id }.let { if (it < 0) messages.size else it }
             messages.add(pos, m)
         }
+        saveCache()
     }
 
     private inline fun patch(id: Long, f: (ChatMsg) -> ChatMsg) {
@@ -285,6 +307,7 @@ class RoomVm(private val app: XdApp, val cid: Long) : ViewModel() {
             "chat.message_delete" -> if (evChat == cid) {
                 val ids = ev["message_ids"]!!.jsonArray.map { it.jsonPrimitive.long }.toSet()
                 messages.removeAll { it.id in ids }
+                saveCache()
             }
             "chat.reaction" -> if (evChat == cid) {
                 val rx = JsonX.decodeFromJsonElement(kotlinx.serialization.builtins.ListSerializer(xdchat.core.Reaction.serializer()), ev["reactions"]!!)
@@ -304,6 +327,51 @@ class RoomVm(private val app: XdApp, val cid: Long) : ViewModel() {
 
     fun reloadMessage(id: Long) {
         viewModelScope.launch { runCatching { app.api.get<ChatMsg>("/chat-messages/$id") }.onSuccess { m -> patch(id) { m } } }
+    }
+
+    fun enqueueText(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return
+        val r = replyTo
+        val item = PendingMsg(
+            localId = nextLocalId++,
+            text = clean,
+            replyId = r?.id,
+            replyPreview = r?.preview()?.take(120),
+        )
+        replyTo = null
+        pending.add(0, item)
+        dispatchPending(item)
+    }
+
+    fun retryPending(localId: Long) {
+        val i = pending.indexOfFirst { it.localId == localId }
+        if (i < 0) return
+        val fresh = pending[i].copy(failed = null)
+        pending[i] = fresh
+        dispatchPending(fresh)
+    }
+
+    fun removePending(localId: Long) {
+        pending.removeAll { it.localId == localId }
+    }
+
+    private fun dispatchPending(item: PendingMsg) {
+        viewModelScope.launch {
+            try {
+                val m: ChatMsg = app.api.post(
+                    "/chats/$cid/messages",
+                    json("text" to item.text, "media_ids" to emptyList<String>(), "reply_to" to item.replyId),
+                )
+                pending.removeAll { it.localId == item.localId }
+                upsert(m)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val i = pending.indexOfFirst { it.localId == item.localId }
+                if (i >= 0) pending[i] = pending[i].copy(failed = e.userMessage())
+            }
+        }
     }
 
     suspend fun send(text: String, media: List<LocalMedia>, scheduleAt: String? = null) {
@@ -347,6 +415,7 @@ class RoomVm(private val app: XdApp, val cid: Long) : ViewModel() {
     suspend fun delete(m: ChatMsg) {
         app.api.delete<Ok>("/chat-messages/${m.id}")
         messages.removeAll { it.id == m.id }
+        saveCache()
     }
 
     /** Toggles one of your reactions (up to 3 different ones per message). */
@@ -528,6 +597,10 @@ fun RoomScreen(cid: Long, nav: Nav) {
                             mentions = if (info.channel) null else ({ q ->
                                 app.api.get<List<xdchat.core.ChatMemberInfo>>("/chats/$cid/members?q=${android.net.Uri.encode(q)}").map { it.user }.filter { it.id != meId }
                             }),
+                            draftKey = "room:$cid:$meId",
+                            initialDraft = app.cache.draftRoom(meId.takeIf { it != 0L }, cid),
+                            onDraftChange = { d -> app.cache.saveDraftRoom(meId.takeIf { it != 0L }, cid, d) },
+                            onSendTextOptimistic = { t -> vm.enqueueText(t) },
                             )
                         }
                     }
@@ -558,6 +631,9 @@ fun RoomScreen(cid: Long, nav: Nav) {
                         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = pad.calculateBottomPadding() + 8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        items(vm.pending, key = { "p-${it.localId}" }) { p ->
+                            PendingBubble(p, onRetry = { vm.retryPending(p.localId) }, onDelete = { vm.removePending(p.localId) })
+                        }
                         itemsIndexed(vm.messages, key = { _, it -> it.id }) { i, m ->
                             val older = vm.messages.getOrNull(i + 1)
                             Column {
@@ -959,12 +1035,16 @@ fun RoomComposer(
     placeholder: String = "Message",
     /** "@" suggestions (group members); null = no mentions here. */
     mentions: (suspend (String) -> List<xdchat.core.UserBrief>)? = null,
+    draftKey: Any? = null,
+    initialDraft: String = "",
+    onDraftChange: (String) -> Unit = {},
+    onSendTextOptimistic: ((String) -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val snack = LocalSnack.current
     val scope = rememberCoroutineScope()
     val att = rememberAttachments(snack)
-    var field by remember { mutableStateOf(TextFieldValue("")) }
+    var field by remember(draftKey) { mutableStateOf(TextFieldValue(initialDraft, androidx.compose.ui.text.TextRange(initialDraft.length))) }
     val text = field.text
     var sending by remember { mutableStateOf(false) }
     var polling by remember { mutableStateOf(false) }
@@ -974,15 +1054,24 @@ fun RoomComposer(
     var scheduling by remember { mutableStateOf(false) }
     val rec = rememberRecordCtl()
     LaunchedEffect(editing?.id) { editing?.let { field = TextFieldValue(it.text, androidx.compose.ui.text.TextRange(it.text.length)) } }
+    LaunchedEffect(field.text, editing) { if (editing == null) onDraftChange(field.text) }
     FormatBar(field, { field = it })
 
     fun doSend(at: String?) {
+        val target = editing
+        if (target == null && at == null && att.items.isEmpty() && onSendTextOptimistic != null) {
+            val t = text
+            field = TextFieldValue("")
+            onDraftChange("")
+            onSendTextOptimistic(t)
+            return
+        }
         sending = true
         scope.act(snack) {
             try {
-                val target = editing
                 if (target != null) onEdit(target, text) else onSend(text, att.items.toList(), at)
                 field = TextFieldValue("")
+                if (target == null) onDraftChange("")
                 att.items.clear()
             } finally { sending = false }
         }
